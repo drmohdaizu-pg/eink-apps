@@ -182,6 +182,7 @@
           <input type="number" id="battV" step="0.1" min="2" max="3.6" placeholder="e.g. 3.0" title="Voltage shown by Check battery" style="width:96px">
           <span>V</span> <b id="battPct"></b>
         </div>
+        <div class="hint" id="battAge" style="margin-top:-2px"></div>
         <button id="battBtn" class="ghost" disabled title="Shows the screen's built-in calendar, which includes a battery icon and voltage">🔋 Check battery</button>
         <button id="clockBtn" class="ghost" disabled title="Switches the screen to its own clock, which keeps running on battery without the laptop">🕒 Built-in clock</button>
         <button id="clearBtn" class="ghost" disabled>⬜ Clear screen</button>
@@ -1795,10 +1796,29 @@ function battPercent(v) {
   if (a > 1136) return Math.round((a - 1136) / (1360 - 1136) * 4);
   return 0;
 }
+// How old the typed-in reading is: the firmware can't report voltage over Bluetooth, so readings go stale
+const BATT_REMIND_DAYS = 14, BATT_HIDE_DAYS = 30;
+function battAgeDays() {
+  let d = null; try { d = localStorage.getItem('battDate'); } catch (_) {}
+  if (!d) return null;
+  const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  return Math.round((day(new Date()) - day(new Date(d))) / 864e5);
+}
+function battAgeNote() {
+  const v = parseFloat($('battV').value), age = battAgeDays(), el = $('battAge');
+  if (!(v > 0)) { el.textContent = 'Press Check battery, then type the voltage the screen shows.'; el.style.color = ''; return; }
+  const when = age == null ? 'date unknown' : age === 0 ? 'read today' : age === 1 ? 'read yesterday' : `read ${age} days ago`;
+  const stale = age == null || age >= BATT_REMIND_DAYS;
+  el.textContent = when + (age != null && age >= BATT_HIDE_DAYS ? ' · too old, icon hidden: please re-check'
+    : stale ? ' · time to re-check' : '');
+  el.style.color = stale ? 'var(--accent)' : '';
+}
 function drawBattery() {
-  const v = parseFloat($('battV').value);
+  const v = parseFloat($('battV').value), age = battAgeDays();
   $('battPct').textContent = v > 0 ? `(${battPercent(v)}%)` : '';   // % shown in the app, not on the screen
+  battAgeNote();
   if (!$('battShow').checked || !(v > 0)) return;
+  if (age != null && age >= BATT_HIDE_DAYS) return;   // don't show a level we can no longer trust
   // Icon only (no text): a tiny outline whose fill shows the level
   const pct = battPercent(v), s = Math.max(1, Math.round(W() / 400));   // scale up on bigger screens
   const iw = 14 * s, ih = 7 * s, x = W() - iw - 5 * s, y = 3 * s;
@@ -2222,7 +2242,7 @@ $('clearBtn').onclick = clearScreen;
 $('battBtn').onclick = checkBattery;
 $('cityBtn').onclick = loadWeather;
 // Browsers keep a copy of this page for ~10 minutes; check GitHub for a newer one and offer to update
-const APP_VERSION = '2026-11-17a';
+const APP_VERSION = '2026-11-25a';
 async function checkForUpdate() {
   try {
     const t = await (await fetch(location.pathname + '?check=' + Date.now(), { cache: 'no-store' })).text();
@@ -2248,7 +2268,18 @@ renderMineList();
 updateQuoteNav();
 $('drawClear').onclick = () => { saveUndo(); drawLayer = null; render(); };
 try { $('battV').value = localStorage.getItem('battV') || ''; $('battShow').checked = localStorage.getItem('battShow') !== '0'; } catch (_) {}
-$('battV').addEventListener('input', () => { try { localStorage.setItem('battV', $('battV').value); } catch (_) {} render(); });
+$('battV').addEventListener('input', () => {
+  try { localStorage.setItem('battV', $('battV').value); localStorage.setItem('battDate', localISO(new Date()).slice(0, 10)); } catch (_) {}
+  render();
+});
+// Once per visit, nudge when the reading is old (or was never dated)
+setTimeout(() => {
+  const v = parseFloat($('battV').value), age = battAgeDays();
+  if (v > 0 && (age == null || age >= BATT_REMIND_DAYS)) {
+    const msg = age == null ? 'Battery reading has no date' : `Battery reading is ${age} days old`;
+    setStatus(`🔋 ${msg}: re-check it from the Screen menu`); log(`${msg}; use Screen → Check battery and type the new voltage`);
+  }
+}, 1500);
 $('battShow').addEventListener('change', () => { try { localStorage.setItem('battShow', $('battShow').checked ? '1' : '0'); } catch (_) {} render(); });
 ['greeting', 'noteText', 'noteAccent'].forEach(id => $(id).addEventListener('input', render));
 setConn('off', 'Not connected');

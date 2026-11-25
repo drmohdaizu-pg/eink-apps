@@ -15,7 +15,7 @@ A small web app for e-ink screens running the [EPD-nRF5](https://github.com/tsl0
 - **Image** (private, nothing is uploaded): photos, **animated GIFs** (pick frames for a slow slideshow) or the **camera** (live e-ink viewfinder, then Snap), with dithering, crop/zoom/rotate, auto-optimise, text and drawing on top, and **Save optimised PNG**
 - **Gallery** (public): pictures from this repository's `gallery/` folder, one tap to load and send. It keeps its own picture, so it never replaces the photo open in Image.
 
-Every app can show a small battery icon (enter the voltage from **Check battery**).
+Every app can show a small battery icon (enter the voltage from **Check battery**). The screen can't report its battery over Bluetooth, so the app dates each reading, reminds you to re-check after 14 days and hides the icon after 30.
 
 **Built-in clock** switches the screen to the firmware's own clock, which runs on the screen's battery with no laptop. It fully redraws every minute, so it uses more battery; the firmware's author advises against leaving it on long-term.
 
