@@ -301,6 +301,11 @@ Knock loudly!</textarea>
       <input type="text" id="tagTitle" placeholder="e.g. Senior Lecturer">
       <label>Affiliation</label>
       <input type="text" id="tagOrg" placeholder="e.g. Faculty / University">
+      <label>Logo (optional)</label>
+      <div class="row">
+        <label class="btn ghost">🖼 Choose logo<input type="file" id="tagLogoFile" accept="image/*" hidden></label>
+        <button class="ghost" id="tagLogoClear" hidden>✕ Remove logo</button>
+      </div>
       <label>Banner text (optional)</label>
       <input type="text" id="tagTop" placeholder="e.g. SPEAKER or the event name">
       <label>Style</label>
@@ -311,7 +316,7 @@ Knock loudly!</textarea>
       </select>
       <label>Accent colour</label>
       <select id="tagColour"><option value="red">Red</option><option value="black">Black</option></select>
-      <p class="hint">Your details are kept in this browser only. Text sizes itself to fit any screen.</p>
+      <p class="hint">Your details and logo are kept in this browser only. Text sizes itself to fit any screen. A simple logo with solid colours works best; it is turned into black, white and red.</p>
     </div>
 
     <div class="opts" data-app="quote">
@@ -601,6 +606,7 @@ async function connect() {
     setConn('on', 'Connected · ' + (device.name || 'screen'));
     $('connectBtn').textContent = 'Disconnect';
     $('sendBtn').disabled = $('clearBtn').disabled = $('battBtn').disabled = $('clockBtn').disabled = $('tagTestBtn').disabled = false;
+    syncScreenUI();
     syncDock();
   } catch (e) {
     log('Connect failed: ' + e.message);
@@ -781,7 +787,9 @@ async function builtinClock() {
 }
 let sending = false;
 async function clearScreen() {
-  if (chr && confirm('Clear the screen?')) { await write(Cmd.CLEAR); log('Clear sent'); }
+  if (!chr || !confirm('Clear the screen?')) return;
+  if (isTag()) { await sendOverride(() => {}); log('Cleared by sending a white page'); return; }   // the tag's CLEAR command loops
+  await write(Cmd.CLEAR); log('Clear sent');
 }
 
 // ---------- Apps ----------
@@ -1852,8 +1860,11 @@ function battPercent(v) {
 }
 // How old the typed-in reading is: the firmware can't report voltage over Bluetooth, so readings go stale
 const BATT_REMIND_DAYS = 14, BATT_HIDE_DAYS = 30;
+// Each screen keeps its own reading: the tag (reports it itself) and the bigger screens (typed in)
+const battKey = k => isTag() ? k + '_tag' : k;
+function loadBatt() { try { $('battV').value = localStorage.getItem(battKey('battV')) || ''; } catch (_) {} battAgeNote(); }
 function battAgeDays() {
-  let d = null; try { d = localStorage.getItem('battDate'); } catch (_) {}
+  let d = null; try { d = localStorage.getItem(battKey('battDate')); } catch (_) {}
   if (!d) return null;
   const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
   return Math.round((day(new Date()) - day(new Date(d))) / 864e5);
@@ -2277,44 +2288,79 @@ function drawTag() {
   const accent = $('tagColour').value === 'red' && palette().includes('red') ? '#dc1e1e' : '#000';
   const style = $('tagStyle').value, F = UI_FONT;
   const name = $('tagName').value.trim() || 'Your Name';
-  const top = $('tagTop').value.trim(), rest = [$('tagTitle').value.trim(), $('tagOrg').value.trim()].filter(Boolean);
+  let top = $('tagTop').value.trim(), title = $('tagTitle').value.trim();
+  // Banner style always shows a band: the banner text, else the title moves up into it
+  if (style === 'banner' && !top && title) { top = title; title = ''; }
+  const rest = [title, $('tagOrg').value.trim()].filter(Boolean);
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   let y0 = pad, y1 = h - pad;
-  if (style === 'banner' && top) {
-    const bh = Math.round(h * 0.24);
+  if (style === 'banner') {
+    const bh = Math.round(h * (top ? 0.24 : 0.12));
     ctx.fillStyle = accent; ctx.fillRect(0, 0, w, bh);
-    ctx.fillStyle = '#fff'; fitText(top, w - pad * 2, bh * 0.72, 'bold', F); ctx.fillText(top, w / 2, bh / 2 + 1);
+    if (top) { ctx.fillStyle = '#fff'; fitText(top, w - pad * 2, bh * 0.72, 'bold', F); ctx.fillText(top, w / 2, bh / 2 + 1); }
     y0 = bh + pad;
   } else if (top) {
     const th = Math.round(h * 0.12);
     ctx.fillStyle = accent; fitText(top.toUpperCase(), w - pad * 2, th, 'bold', F); ctx.fillText(top.toUpperCase(), w / 2, y0 + th / 2);
     y0 += th + pad * 0.6;
   }
+  // Optional logo: a square on the left; the text moves into the space beside it
+  let x0 = pad, x1 = w - pad;
+  if (tagLogoImg) {
+    const L = Math.min(y1 - y0, Math.round(w * 0.3)), k = Math.min(L / tagLogoImg.width, L / tagLogoImg.height);
+    const lw = tagLogoImg.width * k, lh = tagLogoImg.height * k;
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(tagLogoImg, pad + (L - lw) / 2, y0 + (y1 - y0 - lh) / 2, lw, lh);
+    x0 = pad + L + pad;
+  }
+  const tw = x1 - x0, xc = (x0 + x1) / 2;
   // Share the remaining height: name gets most, each extra line a smaller part
-  const avail = y1 - y0 - (style === 'clean' && rest.length ? Math.max(2, Math.round(h * 0.02)) * 3 : 0), nameShare = rest.length ? (rest.length === 1 ? 0.62 : 0.52) : 1;
+  const rule = style === 'clean' && rest.length ? Math.max(2, Math.round(h * 0.02)) : 0;
+  const avail = y1 - y0 - rule * 3, nameShare = rest.length ? (rest.length === 1 ? 0.62 : 0.52) : 1;
   const nameH = avail * nameShare, lineH = rest.length ? (avail - nameH) / rest.length : 0;
   const nb = style === 'bold';
-  const fit = fitLines(name, w - pad * (nb ? 4 : 2), nameH * (nb ? 0.8 : 0.9), 'bold', F);
+  const fit = fitLines(name, tw - (nb ? pad * 2 : 0), nameH * (nb ? 0.8 : 0.9), 'bold', F);
   ctx.font = `bold ${fit.size}px ${F}`;
-  if (nb) { ctx.fillStyle = accent; ctx.fillRect(pad, y0, w - pad * 2, nameH - pad * 0.4); ctx.fillStyle = '#fff'; }
+  if (nb) { ctx.fillStyle = accent; ctx.fillRect(x0, y0, tw, nameH - pad * 0.4); ctx.fillStyle = '#fff'; }
   else ctx.fillStyle = '#000';
   const lh = fit.size * 1.08, ny = y0 + (nameH - pad * (nb ? 0.4 : 0)) / 2 - (fit.lines.length - 1) * lh / 2;
-  fit.lines.forEach((l, i) => ctx.fillText(l, w / 2, ny + i * lh + 1));
+  fit.lines.forEach((l, i) => ctx.fillText(l, xc, ny + i * lh + 1));
   let y = y0 + nameH;
-  if (style === 'clean' && rest.length) {
-    ctx.fillStyle = accent; const rw = Math.min(w - pad * 4, w * 0.5);
-    const rh = Math.max(2, Math.round(h * 0.02));
-    ctx.fillRect((w - rw) / 2, y + rh, rw, rh); y += rh * 3;
+  if (rule) {
+    ctx.fillStyle = accent; const rw = Math.min(tw - pad * 2, tw * 0.6);
+    ctx.fillRect(xc - rw / 2, y + rule, rw, rule); y += rule * 3;
   }
   ctx.fillStyle = '#000';
   rest.forEach((t, i) => {
-    fitText(t, w - pad * 2, lineH * 0.7, i === 0 && rest.length > 1 ? 'bold' : 'normal', F);
-    ctx.fillText(t, w / 2, y + lineH / 2); y += lineH;
+    fitText(t, tw, lineH * 0.7, i === 0 && rest.length > 1 ? 'bold' : 'normal', F);
+    ctx.fillText(t, xc, y + lineH / 2); y += lineH;
   });
   ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
 }
+// Logo: shrunk to at most 300 px and kept in this browser
+let tagLogoImg = null;
+function setTagLogo(url) {
+  if (!url) { tagLogoImg = null; $('tagLogoClear').hidden = true; render(); return; }
+  const im = new Image(); im.onload = () => { tagLogoImg = im; $('tagLogoClear').hidden = false; render(); }; im.src = url;
+}
+$('tagLogoFile').onchange = e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  const im = new Image(), u = URL.createObjectURL(f);
+  im.onload = () => {
+    const k = Math.min(1, 300 / Math.max(im.width, im.height)), c = document.createElement('canvas');
+    c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0, c.width, c.height);
+    const url = c.toDataURL('image/png'); URL.revokeObjectURL(u);
+    try { localStorage.setItem('tagLogo', url); } catch (_) { log('Logo too large to remember; it will be lost on reload'); }
+    setTagLogo(url);
+  };
+  im.onerror = () => { URL.revokeObjectURL(u); setStatus('Could not open that picture'); };
+  im.src = u;
+};
+$('tagLogoClear').onclick = () => { try { localStorage.removeItem('tagLogo'); } catch (_) {} setTagLogo(null); };
+try { const u = localStorage.getItem('tagLogo'); if (u) setTagLogo(u); } catch (_) {}
 // Orientation test for small screens: a frame, TOP at the top, a red box on the left, an arrow to the right
-let testPattern = false;
+let overrideDraw = null;   // test pattern or blank page, sent instead of the current app
 function drawTagTest() {
   const w = W(), h = H(), b = Math.max(2, Math.round(h * 0.03)), F = UI_FONT;
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, b); ctx.fillRect(0, h - b, w, b); ctx.fillRect(0, 0, b, h); ctx.fillRect(w - b, 0, b, h);
@@ -2329,7 +2375,8 @@ function drawTagTest() {
 $('tagFit').onchange = () => { try { localStorage.setItem('tagFit', $('tagFit').value); } catch (_) {} applyDriver(); };
 $('tagRedInv').onchange = () => { try { localStorage.setItem('tagRedInv', $('tagRedInv').checked ? '1' : '0'); } catch (_) {} };
 try { $('tagFit').value = localStorage.getItem('tagFit') || 'r90'; $('tagRedInv').checked = localStorage.getItem('tagRedInv') === '1'; } catch (_) {}
-$('tagTestBtn').onclick = async () => { testPattern = true; try { await send(); } finally { testPattern = false; render(); } };
+async function sendOverride(fn) { overrideDraw = fn; try { await send(); } finally { overrideDraw = null; render(); } }
+$('tagTestBtn').onclick = () => { $('screenMenu').open = false; sendOverride(drawTagTest); };
 
 const APPS = { tag: drawTag, away: drawAway, dashboard: drawDashboard, note: drawNote, quote: drawQuote, todo: drawTodo, draw: drawDraw, image: drawImage, gallery: drawGallery };
 function render() {
@@ -2340,14 +2387,27 @@ function render() {
   bwThreshold = photo ? 128 : (app === 'quote' || app === 'dashboard') ? 215 : 140;
   crispColour = !photo;
   updateOuts();
-  blank(); if (testPattern) { drawTagTest(); return; } APPS[app](); drawBattery();
+  blank(); if (overrideDraw) { overrideDraw(); return; } APPS[app](); drawBattery();
   if (!photo) quantize(false);
 }
 
 // ---------- Wiring ----------
+// Small tags: dense apps and the firmware clock don't suit them, so they are greyed out
+const SMALL_OFF = ['dashboard', 'quote', 'todo', 'gallery'];
+function syncScreenUI() {
+  const small = isTag();
+  document.querySelectorAll('#tabs button').forEach(b => {
+    const off = small && SMALL_OFF.includes(b.dataset.app);
+    b.disabled = off; b.title = off ? 'Too detailed for the small screen' : '';
+  });
+  $('clockBtn').disabled = !chr || small;
+  $('clockBtn').title = small ? "The tag's firmware has no working clock" : 'Switches the screen to its own clock, which keeps running on battery without the laptop';
+  if (small && SMALL_OFF.includes(app)) document.querySelector('#tabs [data-app=tag]').click();
+}
 function applyDriver() {
   let [label, w, h] = DRIVERS[$('driverSel').value];
   $('tagSetup').hidden = !isTag();
+  syncScreenUI(); loadBatt();
   if (isTag()) [w, h] = TAG_FITS[$('tagFit').value];
   canvas.width = w; canvas.height = h;
   $('sizeHint').textContent = `${label} · ${w}×${h}`;
@@ -2381,7 +2441,7 @@ $('clearBtn').onclick = clearScreen;
 $('battBtn').onclick = checkBattery;
 $('cityBtn').onclick = loadWeather;
 // Browsers keep a copy of this page for ~10 minutes; check GitHub for a newer one and offer to update
-const APP_VERSION = '2026-11-29a';
+const APP_VERSION = '2026-11-29b';
 async function checkForUpdate() {
   try {
     const t = await (await fetch(location.pathname + '?check=' + Date.now(), { cache: 'no-store' })).text();
@@ -2406,9 +2466,9 @@ $('mineNew').addEventListener('keydown', e => { if (e.key === 'Enter') addMine()
 renderMineList();
 updateQuoteNav();
 $('drawClear').onclick = () => { saveUndo(); drawLayer = null; render(); };
-try { $('battV').value = localStorage.getItem('battV') || ''; $('battShow').checked = localStorage.getItem('battShow') !== '0'; } catch (_) {}
+try { $('battShow').checked = localStorage.getItem('battShow') !== '0'; } catch (_) {}
 $('battV').addEventListener('input', () => {
-  try { localStorage.setItem('battV', $('battV').value); localStorage.setItem('battDate', localISO(new Date()).slice(0, 10)); } catch (_) {}
+  try { localStorage.setItem(battKey('battV'), $('battV').value); localStorage.setItem(battKey('battDate'), localISO(new Date()).slice(0, 10)); } catch (_) {}
   render();
 });
 // Once per visit, nudge when the reading is old (or was never dated)
