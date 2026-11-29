@@ -23,6 +23,7 @@
   button.ghost:hover:not(:disabled), .btn.ghost:hover { border-color:#bdb5a5; }
   button.primary { background:var(--accent); border-color:var(--accent); font-weight:700; padding:9px 22px; min-height:42px; }
   button:disabled { opacity:.4; cursor:not-allowed; }
+  [hidden] { display:none !important; }
   :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 
   /* ---- Header ---- */
@@ -66,6 +67,12 @@
   .apps { display:grid; grid-template-columns:repeat(5, 1fr); gap:6px; margin-bottom:16px; }
   .apps button { flex-direction:column; gap:2px; min-height:58px; padding:6px 2px; background:var(--soft); color:var(--ink); border-color:var(--line); font-size:12px; font-weight:600; }
   .apps button span { font-size:19px; line-height:1; }
+  #grpRows .grow { display:flex; align-items:center; gap:8px; padding:6px 0; border-bottom:1px solid var(--line); }
+  #grpRows .grow > div { flex:1; min-width:0; }
+  #grpRows .grow b, #grpRows .grow small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #grpRows .grow small { color:var(--muted); }
+  #grpRows .grow button { min-height:34px; padding:4px 10px; }
+  #grpRows .grow.next { background:var(--soft); }
   .apps button.on { background:var(--ink); color:#fff; border-color:var(--ink); }
 
   /* Small segmented choices (Draw tools, Image tools) */
@@ -325,6 +332,17 @@ Knock loudly!</textarea>
       <label>Accent colour</label>
       <select id="tagColour"><option value="red">Red</option><option value="black">Black</option></select>
       <p class="hint">Your details and logo are kept in this browser only. Text sizes itself to fit any screen. A simple logo with solid colours works best; it is turned into black, white and red.</p>
+      <details class="sec" id="grpSec">
+        <summary>Group: set up several tags</summary>
+        <p class="hint">Paste your team list, one person per line (straight from Excel works):<br><b>Name, Title, Affiliation, QR link, Banner</b>. Only Name is needed. Everyone gets the design above; an empty Affiliation or Banner uses the one above.</p>
+        <textarea id="grpList" style="min-height:90px" placeholder="Dr. Nur Aisyah Rahman&#9;Research Officer&#9;&#9;https://orcid.org/…&#10;Mohd Hafiz&#9;Data Analyst"></textarea>
+        <div class="row" style="margin-top:6px">
+          <button class="primary" id="grpNext" disabled>▶ Send to next tag</button>
+          <button class="ghost" id="grpReset">↺ Start over</button>
+        </div>
+        <div class="hint" id="grpNote"></div>
+        <div id="grpRows"></div>
+      </details>
     </div>
 
     <div class="opts" data-app="quote">
@@ -597,8 +615,18 @@ function onNotify(e) {
 async function connect() {
   if (device && device.gatt.connected) { device.gatt.disconnect(); return; }
   if (!navigator.bluetooth) { alert('Web Bluetooth is not available. Use Chrome or Edge on desktop.'); return; }
+  let d;
+  try { d = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [SVC] }); }
+  catch (e) { log('Connect failed: ' + e.message); return; }
+  await openDevice(d);
+}
+const releaseTimers = new Map();   // device -> timer that disconnects it once its screen has finished refreshing
+async function openDevice(d) {
+  clearTimeout(releaseTimers.get(d)); releaseTimers.delete(d);
+  if (chr) chr.removeEventListener('characteristicvaluechanged', onNotify);   // stop listening to the previous tag
   try {
-    device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [SVC] });
+    device = d;
+    device.removeEventListener('gattserverdisconnected', onDisconnect);
     device.addEventListener('gattserverdisconnected', onDisconnect);
     setConn('wait', 'Connecting…');
     const server = await device.gatt.connect();
@@ -610,6 +638,7 @@ async function connect() {
     } catch (_) {}
     notifyIdx = 0;
     await chr.startNotifications();
+    chr.removeEventListener('characteristicvaluechanged', onNotify);
     chr.addEventListener('characteristicvaluechanged', onNotify);
     await write(Cmd.INIT);
     setConn('on', 'Connected · ' + (device.name || 'screen'));
@@ -617,12 +646,15 @@ async function connect() {
     $('sendBtn').disabled = $('clearBtn').disabled = $('battBtn').disabled = $('clockBtn').disabled = $('tagTestBtn').disabled = false;
     syncScreenUI();
     syncDock();
+    return true;
   } catch (e) {
     log('Connect failed: ' + e.message);
     setConn('off', 'Not connected');
+    return false;
   }
 }
-function onDisconnect() {
+function onDisconnect(e) {
+  if (e && e.target && e.target !== device) { log('Released ' + (e.target.name || 'a tag')); return; }   // an earlier group tag
   chr = null;
   setStatus('');
   setConn('off', 'Disconnected');
@@ -755,8 +787,8 @@ function uc8159(bw, red) {
 }
 
 async function send() {
-  if (!chr || sending) return;
-  sending = true;
+  if (!chr || sending) return false;
+  sending = true; let ok = false;
   const t0 = performance.now();
   $('sendBtn').disabled = true; syncDock();
   if (cam) await snapPhoto(true);   // sending while the camera is live takes the photo first
@@ -771,9 +803,11 @@ async function send() {
     await write(Cmd.REFRESH);
     const s = ((performance.now() - t0) / 1000).toFixed(1);
     setStatus(`Sent in ${s}s · screen is refreshing`); log(`Image sent (${s}s, RLE ${rle ? 'on' : 'off'}, MTU ${mtu})`);
+    ok = true;
   } catch (e) { log('Send failed: ' + e.message); }
   sending = false;
   $('sendBtn').disabled = !chr; syncDock();
+  return ok;
 }
 // Switch the screen to its built-in calendar (which draws battery voltage) and sync its clock.
 // Sending any app afterwards switches it back to picture mode.
@@ -2476,6 +2510,80 @@ try { $('tagFit').value = localStorage.getItem('tagFit') || 'r90'; $('tagRedInv'
 async function sendOverride(fn) { overrideDraw = fn; try { await send(); } finally { overrideDraw = null; render(); } }
 $('tagTestBtn').onclick = () => { $('screenMenu').open = false; sendOverride(drawTagTest); };
 
+// ---------- Group mode: one list, each tag picked from the Bluetooth list in turn ----------
+const GRP_FIELDS = ['tagName', 'tagTitle', 'tagOrg', 'tagQr', 'tagTop'];
+let grpPeople = [], grpStatus = {}, grpBusy = false;
+try { $('grpList').value = localStorage.getItem('grpList') || ''; grpStatus = JSON.parse(localStorage.getItem('grpStatus') || '{}'); } catch (_) {}
+function parseGroup(text) {
+  const rows = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean)
+    .map(l => (l.includes('\t') ? l.split('\t') : l.split(/\s*[,;]\s*/)).map(c => c.trim().replace(/^"|"$/g, '')));
+  if (rows.length && /^name$/i.test(rows[0][0])) rows.shift();   // header row from Excel
+  return rows.filter(r => r[0]).map(([name, title = '', org = '', qr = '', top = '']) => ({ name, title, org, qr, top }));
+}
+const grpKey = p => p.name.toLowerCase();
+function withPerson(p, fn) {
+  const saved = GRP_FIELDS.map(id => $(id).value);
+  $('tagName').value = p.name; $('tagTitle').value = p.title; $('tagQr').value = p.qr;
+  if (p.org) $('tagOrg').value = p.org;
+  if (p.top) $('tagTop').value = p.top;
+  const restore = () => GRP_FIELDS.forEach((id, i) => $(id).value = saved[i]);
+  let r; try { r = fn(); } catch (e) { restore(); throw e; }
+  if (r && r.then) return r.finally(restore);
+  restore(); return r;
+}
+function renderGroup() {
+  grpPeople = parseGroup($('grpList').value);
+  const done = grpPeople.filter(p => grpStatus[grpKey(p)]).length, next = grpPeople.findIndex(p => !grpStatus[grpKey(p)]);
+  $('grpNote').textContent = !grpPeople.length ? '' : done === grpPeople.length ? `All ${done} tags done ✓` :
+    `${done} of ${grpPeople.length} done. Next: ${grpPeople[next].name}. Press the button, then pick any tag from the list.`;
+  $('grpNext').disabled = grpBusy || next < 0;
+  $('grpRows').innerHTML = '';
+  grpPeople.forEach((p, i) => {
+    const st = grpStatus[grpKey(p)], row = document.createElement('div');
+    row.className = 'grow' + (i === next ? ' next' : '');
+    const when = st ? new Date(st.t).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '';
+    row.innerHTML = `<span>${st ? '✓' : i === next ? '▶' : '○'}</span><div><b></b><small></small></div>
+      <button class="ghost" title="Show on the preview">👁</button><button class="ghost" title="Send to a tag">➜</button>`;
+    row.querySelector('b').textContent = p.name;
+    row.querySelector('small').textContent = [p.title, st ? `sent to ${st.dev} · ${when}` : ''].filter(Boolean).join(' · ');
+    const [view, go] = row.querySelectorAll('button');
+    view.onclick = () => withPerson(p, render);
+    go.onclick = () => groupSend(i); go.disabled = grpBusy;
+    $('grpRows').appendChild(row);
+  });
+}
+async function groupSend(i) {
+  const p = grpPeople[i]; if (!p || grpBusy) return;
+  if (!navigator.bluetooth) { alert('Web Bluetooth is not available. Use Chrome or Edge.'); return; }
+  if (app !== 'tag') document.querySelector('#tabs [data-app=tag]').click();
+  const last = grpStatus[grpKey(p)];
+  setStatus(`Pick the tag for ${p.name}` + (last ? ` (last time: ${last.dev})` : ''));
+  let d;
+  try { d = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [SVC] }); }   // must run straight from the click
+  catch (_) { setStatus('No tag picked'); return; }
+  grpBusy = true; renderGroup();
+  try {
+    if (!(await openDevice(d))) throw new Error('could not connect');
+    for (let t = 0; t < 30 && notifyIdx === 0; t++) await new Promise(r => setTimeout(r, 100));   // wait for the screen type
+    const ok = await withPerson(p, () => send());
+    if (!ok) throw new Error('send failed');
+    grpStatus[grpKey(p)] = { dev: d.name || 'tag', t: Date.now() };
+    try { localStorage.setItem('grpStatus', JSON.stringify(grpStatus)); } catch (_) {}
+    log(`Group: ${p.name} → ${d.name || 'tag'}`);
+    setStatus(`✓ ${p.name} sent to ${d.name || 'tag'} · it refreshes in about 20 s; you can pick the next tag now`);
+    // Never send commands after REFRESH; just let the Bluetooth link go once the refresh is surely over
+    releaseTimers.set(d, setTimeout(() => { releaseTimers.delete(d); try { if (d.gatt.connected) d.gatt.disconnect(); } catch (_) {} }, 40000));
+  } catch (e) { setStatus(`✕ ${p.name}: ${e.message}. Try ➜ again.`); log('Group send failed: ' + e.message); }
+  grpBusy = false; render(); renderGroup();
+}
+$('grpList').addEventListener('input', () => { try { localStorage.setItem('grpList', $('grpList').value); } catch (_) {} renderGroup(); });
+$('grpNext').onclick = () => { const i = grpPeople.findIndex(p => !grpStatus[grpKey(p)]); if (i >= 0) groupSend(i); };
+$('grpReset').onclick = () => {
+  if (!confirm('Clear the ticks so every tag is sent again? (The list stays.)')) return;
+  grpStatus = {}; try { localStorage.removeItem('grpStatus'); } catch (_) {} renderGroup();
+};
+renderGroup();
+
 const APPS = { tag: drawTag, away: drawAway, dashboard: drawDashboard, note: drawNote, quote: drawQuote, todo: drawTodo, draw: drawDraw, image: drawImage, gallery: drawGallery };
 function render() {
   // Grey cut-off: white-on-black layouts lean towards white so thin white strokes survive
@@ -2539,7 +2647,7 @@ $('clearBtn').onclick = clearScreen;
 $('battBtn').onclick = checkBattery;
 $('cityBtn').onclick = loadWeather;
 // Browsers keep a copy of this page for ~10 minutes; check GitHub for a newer one and offer to update
-const APP_VERSION = '2026-11-29d';
+const APP_VERSION = '2026-11-29e';
 async function checkForUpdate() {
   try {
     const t = await (await fetch(location.pathname + '?check=' + Date.now(), { cache: 'no-store' })).text();
