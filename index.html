@@ -306,6 +306,9 @@ Knock loudly!</textarea>
         <label class="btn ghost">🖼 Choose logo<input type="file" id="tagLogoFile" accept="image/*" hidden></label>
         <button class="ghost" id="tagLogoClear" hidden>✕ Remove logo</button>
       </div>
+      <label>QR code link (optional)</label>
+      <input type="text" id="tagQr" placeholder="e.g. https://orcid.org/0000-0000-0000-0000">
+      <div class="hint" id="tagQrNote"></div>
       <label>Banner text (optional)</label>
       <input type="text" id="tagTop" placeholder="e.g. SPEAKER or the event name">
       <label>Style</label>
@@ -502,6 +505,7 @@ Knock loudly!</textarea>
 
 <div id="dock"><span class="dot" id="dockDot"></span><button id="dockBtn" class="primary">Connect screen</button></div>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 <script>
 // ---------- Device protocol (from tsl0922/EPD-nRF5 web client) ----------
 const SVC = '62750001-d828-918d-fb46-b6c11c675aec';
@@ -2260,7 +2264,7 @@ $('dashOutShow').addEventListener('change', () => { try { localStorage.setItem('
 document.addEventListener('visibilitychange', () => { if (!document.hidden) autoClockIn(); });
 
 // ---------- Name tag ----------
-const TAG_IDS = ['tagName', 'tagTitle', 'tagOrg', 'tagTop', 'tagStyle', 'tagColour'];
+const TAG_IDS = ['tagName', 'tagTitle', 'tagOrg', 'tagTop', 'tagStyle', 'tagColour', 'tagQr'];
 try {
   const o = JSON.parse(localStorage.getItem('tagOpts') || '{}');
   TAG_IDS.forEach(id => { if (o[id] != null) $(id).value = o[id]; });
@@ -2283,6 +2287,14 @@ function fitLines(text, maxW, maxH, weight, family) {
   }
   return best.size > one * 1.15 ? best : { size: one, lines: [text] };
 }
+// QR code for the Name tag: drawn with whole pixels per dot so phones can read it on e-ink
+if (window.qrcode && qrcode.stringToBytesFuncs) qrcode.stringToBytes = qrcode.stringToBytesFuncs['UTF-8'];
+function makeQr(text) {
+  if (!text) return null;
+  if (!window.qrcode) return { err: 'QR maker did not load (no internet?). Reload the page to try again.' };
+  try { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q; }
+  catch (_) { return { err: 'Link is too long for a QR code.' }; }
+}
 function drawTag() {
   const w = W(), h = H(), pad = Math.max(4, Math.round(h * 0.06));
   const accent = $('tagColour').value === 'red' && palette().includes('red') ? '#dc1e1e' : '#000';
@@ -2292,20 +2304,42 @@ function drawTag() {
   // Banner style always shows a band: the banner text, else the title moves up into it
   if (style === 'banner' && !top && title) { top = title; title = ''; }
   const rest = [title, $('tagOrg').value.trim()].filter(Boolean);
+  const bandH = style === 'banner' ? Math.round(h * (top ? 0.24 : 0.12)) : 0;
+
+  // QR on the right. It sits below the banner when that costs no size, otherwise it takes the full height.
+  let qrBox = null, note = '';
+  const q = makeQr($('tagQr').value.trim());
+  if (q && q.err) note = '⚠ ' + q.err;
+  else if (q) {
+    const n = q.getModuleCount() + 4, m = Math.max(2, Math.round(h * 0.02)), maxW = w * (w >= 400 ? 0.34 : 0.42);   // big screens: leave the name more room   // 2-dot white margin each side
+    const full = Math.floor(Math.min(h - 2 * m, maxW) / n);
+    const below = Math.floor(Math.min(h - bandH - m - (bandH ? 0 : m), maxW) / n);
+    const useBelow = !bandH || below >= full, px = useBelow ? below : full, size = px * n;
+    if (px < 2) note = '⚠ Too detailed for this screen: use a shorter link (e.g. a short URL).';
+    else {
+      const yTop = useBelow ? bandH : 0;
+      qrBox = { q, px, size, x: w - size - (m > 2 ? m - 2 : 0), y: Math.round(yTop + (h - yTop - size) / 2), below: useBelow };
+      const mm = (size * 0.19 * (250 / w)).toFixed(0);   // rough print size (2.13" ≈ 0.19 mm per pixel)
+      note = `QR: ${q.getModuleCount()}×${q.getModuleCount()} dots, ${px} px each. ` +
+             (px >= 3 ? 'Scans from about 15–25 cm.' : 'Small: hold the phone close, or use a shorter link for a bigger code.');
+    }
+  }
+  if ($('tagQrNote').textContent !== note) $('tagQrNote').textContent = note;
+  const bandW = qrBox && !(bandH && qrBox.below) ? qrBox.x : w;   // banner or top line stops before a QR that reaches the top
+
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   let y0 = pad, y1 = h - pad;
-  if (style === 'banner') {
-    const bh = Math.round(h * (top ? 0.24 : 0.12));
-    ctx.fillStyle = accent; ctx.fillRect(0, 0, w, bh);
-    if (top) { ctx.fillStyle = '#fff'; fitText(top, w - pad * 2, bh * 0.72, 'bold', F); ctx.fillText(top, w / 2, bh / 2 + 1); }
-    y0 = bh + pad;
+  if (bandH) {
+    ctx.fillStyle = accent; ctx.fillRect(0, 0, bandW, bandH);
+    if (top) { ctx.fillStyle = '#fff'; fitText(top, bandW - pad * 2, bandH * 0.72, 'bold', F); ctx.fillText(top, bandW / 2, bandH / 2 + 1); }
+    y0 = bandH + pad;
   } else if (top) {
     const th = Math.round(h * 0.12);
-    ctx.fillStyle = accent; fitText(top.toUpperCase(), w - pad * 2, th, 'bold', F); ctx.fillText(top.toUpperCase(), w / 2, y0 + th / 2);
+    ctx.fillStyle = accent; fitText(top.toUpperCase(), bandW - pad * 2, th, 'bold', F); ctx.fillText(top.toUpperCase(), bandW / 2, y0 + th / 2);
     y0 += th + pad * 0.6;
   }
   // Optional logo: a square on the left; the text moves into the space beside it
-  let x0 = pad, x1 = w - pad;
+  let x0 = pad, x1 = qrBox ? qrBox.x - Math.round(pad / 2) : w - pad;
   if (tagLogoImg) {
     const L = Math.min(y1 - y0, Math.round(w * 0.3)), k = Math.min(L / tagLogoImg.width, L / tagLogoImg.height);
     const lw = tagLogoImg.width * k, lh = tagLogoImg.height * k;
@@ -2336,6 +2370,11 @@ function drawTag() {
     ctx.fillText(t, xc, y + lineH / 2); y += lineH;
   });
   ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  if (qrBox) {   // white square (quiet zone) then black dots on whole pixels
+    const { q, px, size, x, y } = qrBox, n = q.getModuleCount();
+    ctx.fillStyle = '#fff'; ctx.fillRect(x, y, size, size); ctx.fillStyle = '#000';
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) ctx.fillRect(x + (c + 2) * px, y + (r + 2) * px, px, px);
+  }
 }
 // Logo: shrunk to at most 300 px and kept in this browser
 let tagLogoImg = null;
@@ -2441,7 +2480,7 @@ $('clearBtn').onclick = clearScreen;
 $('battBtn').onclick = checkBattery;
 $('cityBtn').onclick = loadWeather;
 // Browsers keep a copy of this page for ~10 minutes; check GitHub for a newer one and offer to update
-const APP_VERSION = '2026-11-29b';
+const APP_VERSION = '2026-11-29c';
 async function checkForUpdate() {
   try {
     const t = await (await fetch(location.pathname + '?check=' + Date.now(), { cache: 'no-store' })).text();
