@@ -295,6 +295,11 @@ Knock loudly!</textarea>
     </div>
 
     <div class="opts" data-app="tag">
+      <div class="row">
+        <label class="btn ghost">📂 Load template<input type="file" id="tagTplFile" accept=".json,application/json" hidden></label>
+        <button class="ghost" id="tagTplSave">💾 Save as template</button>
+      </div>
+      <div class="hint" id="tagTplNote">Templates are small files your team shares (e.g. on WhatsApp). They set the banner, style, colour and logo; your name and QR stay yours.</div>
       <label>Name</label>
       <input type="text" id="tagName" placeholder="Your name">
       <label>Title or role</label>
@@ -2295,6 +2300,12 @@ function makeQr(text) {
   try { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q; }
   catch (_) { return { err: 'Link is too long for a QR code.' }; }
 }
+// Centred text that never spills: if it's still too wide at the smallest size, squeeze it sideways to fit
+function fillFit(t, x, y, maxW) {
+  const mw = ctx.measureText(t).width;
+  if (mw <= maxW) { ctx.fillText(t, x, y); return; }
+  ctx.save(); ctx.translate(x, y); ctx.scale(maxW / mw, 1); ctx.fillText(t, 0, 0); ctx.restore();
+}
 function drawTag() {
   const w = W(), h = H(), pad = Math.max(4, Math.round(h * 0.06));
   const accent = $('tagColour').value === 'red' && palette().includes('red') ? '#dc1e1e' : '#000';
@@ -2340,8 +2351,12 @@ function drawTag() {
   }
   // Optional logo: a square on the left; the text moves into the space beside it
   let x0 = pad, x1 = qrBox ? qrBox.x - Math.round(pad / 2) : w - pad;
-  if (tagLogoImg) {
-    const L = Math.min(y1 - y0, Math.round(w * 0.3)), k = Math.min(L / tagLogoImg.width, L / tagLogoImg.height);
+  // With a QR code too, the logo shrinks so the text keeps at least 40% of the width; if that makes it tiny, it's left out
+  let L = tagLogoImg ? Math.min(y1 - y0, Math.round(w * 0.3)) : 0;
+  if (L && x1 - x0 - pad - L < w * 0.4) L = Math.floor(x1 - x0 - pad - w * 0.4);
+  if (tagLogoImg && L < Math.max(40, w * 0.12)) { L = 0; note += (note ? ' ' : '') + 'Logo left out on this screen to make room for the QR code.'; $('tagQrNote').textContent = note; }
+  if (L) {
+    const k = Math.min(L / tagLogoImg.width, L / tagLogoImg.height);
     const lw = tagLogoImg.width * k, lh = tagLogoImg.height * k;
     ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(tagLogoImg, pad + (L - lw) / 2, y0 + (y1 - y0 - lh) / 2, lw, lh);
@@ -2358,7 +2373,7 @@ function drawTag() {
   if (nb) { ctx.fillStyle = accent; ctx.fillRect(x0, y0, tw, nameH - pad * 0.4); ctx.fillStyle = '#fff'; }
   else ctx.fillStyle = '#000';
   const lh = fit.size * 1.08, ny = y0 + (nameH - pad * (nb ? 0.4 : 0)) / 2 - (fit.lines.length - 1) * lh / 2;
-  fit.lines.forEach((l, i) => ctx.fillText(l, xc, ny + i * lh + 1));
+  fit.lines.forEach((l, i) => fillFit(l, xc, ny + i * lh + 1, tw - (nb ? pad : 0)));
   let y = y0 + nameH;
   if (rule) {
     ctx.fillStyle = accent; const rw = Math.min(tw - pad * 2, tw * 0.6);
@@ -2367,7 +2382,7 @@ function drawTag() {
   ctx.fillStyle = '#000';
   rest.forEach((t, i) => {
     fitText(t, tw, lineH * 0.7, i === 0 && rest.length > 1 ? 'bold' : 'normal', F);
-    ctx.fillText(t, xc, y + lineH / 2); y += lineH;
+    fillFit(t, xc, y + lineH / 2, tw); y += lineH;
   });
   ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
   if (qrBox) {   // white square (quiet zone) then black dots on whole pixels
@@ -2390,14 +2405,58 @@ $('tagLogoFile').onchange = e => {
     c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
     const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(im, 0, 0, c.width, c.height);
     const url = c.toDataURL('image/png'); URL.revokeObjectURL(u);
-    try { localStorage.setItem('tagLogo', url); } catch (_) { log('Logo too large to remember; it will be lost on reload'); }
+    try { localStorage.setItem('tagLogo', url); localStorage.removeItem('tagLogoSet'); } catch (_) { log('Logo too large to remember; it will be lost on reload'); }
     setTagLogo(url);
   };
   im.onerror = () => { URL.revokeObjectURL(u); setStatus('Could not open that picture'); };
   im.src = u;
 };
-$('tagLogoClear').onclick = () => { try { localStorage.removeItem('tagLogo'); } catch (_) {} setTagLogo(null); };
-try { const u = localStorage.getItem('tagLogo'); if (u) setTagLogo(u); } catch (_) {}
+$('tagLogoClear').onclick = () => { try { localStorage.removeItem('tagLogo'); localStorage.removeItem('tagLogoSet'); } catch (_) {} setTagLogo(null); };
+// A template can carry two logo sizes: 'small' for the 2.13" tag, 'large' for bigger screens
+function logoForScreen() {
+  try {
+    const set = JSON.parse(localStorage.getItem('tagLogoSet') || 'null');
+    if (set) return isTag() ? (set.small || set.large) : (set.large || set.small);
+    return localStorage.getItem('tagLogo');
+  } catch (_) { return null; }
+}
+function refreshTagLogo() { const u = logoForScreen(); if (u) setTagLogo(u); else if (tagLogoImg) setTagLogo(null); }
+
+// ---------- Name tag templates (shared as files, never uploaded) ----------
+const TPL_KIND = 'eink-nametag-template';
+function applyTemplate(t) {
+  const f = t.fields || {};
+  if (t.blank) ['tagName', 'tagTitle', 'tagOrg', 'tagTop', 'tagQr'].forEach(id => $(id).value = '');
+  ['tagTop', 'tagStyle', 'tagColour'].forEach(id => { if (id in f) $(id).value = f[id]; });
+  if (f.tagOrg && !$('tagOrg').value.trim()) $('tagOrg').value = f.tagOrg;   // never overwrite your own affiliation
+  try {
+    if (t.logos) { localStorage.setItem('tagLogoSet', JSON.stringify(t.logos)); localStorage.removeItem('tagLogo'); }
+    else if (t.logos === null) { localStorage.removeItem('tagLogoSet'); localStorage.removeItem('tagLogo'); }
+  } catch (_) { log('Template logo too large to remember'); }
+  $('tagName').dispatchEvent(new Event('input'));   // saves the fields and redraws
+  if (t.logos === null) setTagLogo(null); else refreshTagLogo();
+  $('tagTplNote').textContent = `Template loaded: ${t.name || 'unnamed'}. ` + (t.blank ? 'Fill in your details.' : 'Your name and QR were kept.');
+}
+$('tagTplFile').onchange = e => {
+  const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+  file.text().then(txt => {
+    const t = JSON.parse(txt);
+    if (t.kind !== TPL_KIND) throw new Error('not a name tag template');
+    applyTemplate(t);
+  }).catch(err => { $('tagTplNote').textContent = '⚠ Could not load that file: ' + err.message; });
+};
+$('tagTplSave').onclick = () => {
+  const name = prompt('Template name (e.g. "Speaker")', $('tagTop').value.trim() || 'My template'); if (!name) return;
+  let logos = null;
+  try { logos = JSON.parse(localStorage.getItem('tagLogoSet') || 'null'); const one = localStorage.getItem('tagLogo'); if (!logos && one) logos = { small: one, large: one }; } catch (_) {}
+  const t = { kind: TPL_KIND, v: 1, name, fields: { tagTop: $('tagTop').value, tagStyle: $('tagStyle').value, tagColour: $('tagColour').value, tagOrg: $('tagOrg').value }, logos };
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(t, null, 1)], { type: 'application/json' }));
+  a.download = 'nametag-' + name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') + '.json';
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  $('tagTplNote').textContent = 'Saved ' + a.download + ' (your name and QR are not included).';
+};
+try { const u = logoForScreen(); if (u) setTagLogo(u); } catch (_) {}
 // Orientation test for small screens: a frame, TOP at the top, a red box on the left, an arrow to the right
 let overrideDraw = null;   // test pattern or blank page, sent instead of the current app
 function drawTagTest() {
@@ -2446,7 +2505,7 @@ function syncScreenUI() {
 function applyDriver() {
   let [label, w, h] = DRIVERS[$('driverSel').value];
   $('tagSetup').hidden = !isTag();
-  syncScreenUI(); loadBatt();
+  syncScreenUI(); loadBatt(); refreshTagLogo();
   if (isTag()) [w, h] = TAG_FITS[$('tagFit').value];
   canvas.width = w; canvas.height = h;
   $('sizeHint').textContent = `${label} · ${w}×${h}`;
@@ -2480,7 +2539,7 @@ $('clearBtn').onclick = clearScreen;
 $('battBtn').onclick = checkBattery;
 $('cityBtn').onclick = loadWeather;
 // Browsers keep a copy of this page for ~10 minutes; check GitHub for a newer one and offer to update
-const APP_VERSION = '2026-11-29c';
+const APP_VERSION = '2026-11-29d';
 async function checkForUpdate() {
   try {
     const t = await (await fetch(location.pathname + '?check=' + Date.now(), { cache: 'no-store' })).text();
