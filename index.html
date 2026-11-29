@@ -63,7 +63,7 @@
   #status:empty { display:none; }
 
   /* App tabs: icon grid */
-  .apps { display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-bottom:16px; }
+  .apps { display:grid; grid-template-columns:repeat(5, 1fr); gap:6px; margin-bottom:16px; }
   .apps button { flex-direction:column; gap:2px; min-height:58px; padding:6px 2px; background:var(--soft); color:var(--ink); border-color:var(--line); font-size:12px; font-weight:600; }
   .apps button span { font-size:19px; line-height:1; }
   .apps button.on { background:var(--ink); color:#fff; border-color:var(--ink); }
@@ -189,6 +189,19 @@
         <hr>
         <div class="menu-label">Screen type (detected when you connect)</div>
         <select id="driverSel" title="Screen driver (auto-detected on connect)"></select>
+        <div id="tagSetup" hidden>
+          <div class="menu-label" style="margin-top:8px">Small screen layout</div>
+          <select id="tagFit">
+            <option value="r90">250×122 · turned (try first)</option>
+            <option value="r270">250×122 · turned the other way</option>
+            <option value="r0">250×122 · not turned</option>
+            <option value="s90">212×104 · turned</option>
+            <option value="s0">212×104 · not turned</option>
+          </select>
+          <label class="check" style="margin:4px 0 0"><input type="checkbox" id="tagRedInv"> Swap red and white</label>
+          <button id="tagTestBtn" class="ghost" disabled style="margin-top:6px">🧪 Send test pattern</button>
+          <div class="hint">The test shows a frame, TOP at the top and a red box on the left. If it looks wrong, pick the next layout and test again.</div>
+        </div>
       </div>
     </details>
   </div>
@@ -201,6 +214,7 @@
       <button data-app="dashboard" class="on"><span>🗓</span>Dashboard</button>
       <button data-app="note"><span>📝</span>Note</button>
       <button data-app="away"><span>🚪</span>Away</button>
+      <button data-app="tag"><span>🪪</span>Name tag</button>
       <button data-app="quote"><span>❝</span>Quote</button>
       <button data-app="todo"><span>☑</span>To-do</button>
       <button data-app="draw"><span>✎</span>Draw</button>
@@ -278,6 +292,26 @@ Knock loudly!</textarea>
       <select id="awayStyle"><option value="red" selected>Red banner</option><option value="black">Black banner</option></select>
       <label><input type="checkbox" id="awayStamp" checked> Show "updated" time</label>
       <p class="hint">"Tomorrow" and weekday names are worked out when you press Send, so send again if the card stays up over several days.</p>
+    </div>
+
+    <div class="opts" data-app="tag">
+      <label>Name</label>
+      <input type="text" id="tagName" placeholder="Your name">
+      <label>Title or role</label>
+      <input type="text" id="tagTitle" placeholder="e.g. Senior Lecturer">
+      <label>Affiliation</label>
+      <input type="text" id="tagOrg" placeholder="e.g. Faculty / University">
+      <label>Banner text (optional)</label>
+      <input type="text" id="tagTop" placeholder="e.g. SPEAKER or the event name">
+      <label>Style</label>
+      <select id="tagStyle">
+        <option value="banner">Banner on top</option>
+        <option value="clean">Clean, with a line under the name</option>
+        <option value="bold">Name on a coloured block</option>
+      </select>
+      <label>Accent colour</label>
+      <select id="tagColour"><option value="red">Red</option><option value="black">Black</option></select>
+      <p class="hint">Your details are kept in this browser only. Text sizes itself to fit any screen.</p>
     </div>
 
     <div class="opts" data-app="quote">
@@ -482,7 +516,13 @@ const DRIVERS = {
   '0c':['7.5" 4-colour JD79665',800,480,'bwry'],
   '08':['7.5" low-res B/W UC8159',640,384,'bw'], '09':['7.5" low-res B/W/R UC8159',640,384,'bwr'],
   '0a':['7.5" HD B/W SSD1677',880,528,'bw'], '0b':['7.5" HD B/W/R SSD1677',880,528,'bwr'],
+  '3a':['2.13" B/W/R tag (ZKC21V)',250,122,'bwr'],
 };
+// Small 2.13" tags: the panel's memory is usually portrait (122 wide), so the picture is turned before sending.
+// The exact layout isn't documented for this firmware, so it's chosen in the Screen menu with a test pattern.
+const TAG_DRIVERS = ['3a'];
+const TAG_FITS = { r90:[250,122,90], r270:[250,122,270], r0:[250,122,0], s90:[212,104,90], s0:[212,104,0] };
+const isTag = () => TAG_DRIVERS.includes($('driverSel').value);
 const UC8159 = ['08','09','0e','0f'];
 
 let device, chr, mtu = 20, rle = false, notifyIdx = 0;
@@ -523,10 +563,17 @@ function onNotify(e) {
     const drv = data[7].toString(16).padStart(2, '0');
     log('Config received, driver 0x' + drv);
     if (DRIVERS[drv]) { $('driverSel').value = drv; applyDriver(); log('Detected: ' + DRIVERS[drv][0]); }
+    else { log('Unknown screen type 0x' + drv + ': pick it in the Screen menu, or pictures may not fit'); setStatus('Unknown screen type 0x' + drv); }
     return;
   }
   const msg = new TextDecoder().decode(data);
   log('⇓ ' + msg);
+  const mb = msg.match(/\bbat=(\d{3,4})\b/);   // some firmware reports its battery in millivolts
+  if (mb) {
+    const v = (parseInt(mb[1]) / 1000).toFixed(2);
+    $('battV').value = v; $('battV').dispatchEvent(new Event('input'));
+    log(`Battery read automatically: ${v} V`);
+  }
   if (msg.startsWith('mtu=')) {
     mtu = parseInt(msg.slice(4)) || 20;
     rle = msg.includes('rle=1');
@@ -553,7 +600,7 @@ async function connect() {
     await write(Cmd.INIT);
     setConn('on', 'Connected · ' + (device.name || 'screen'));
     $('connectBtn').textContent = 'Disconnect';
-    $('sendBtn').disabled = $('clearBtn').disabled = $('battBtn').disabled = $('clockBtn').disabled = false;
+    $('sendBtn').disabled = $('clearBtn').disabled = $('battBtn').disabled = $('clockBtn').disabled = $('tagTestBtn').disabled = false;
     syncDock();
   } catch (e) {
     log('Connect failed: ' + e.message);
@@ -665,12 +712,19 @@ function encode() {
     }
     return { bw: out };
   }
-  const bw_ = Math.ceil(W / 8), bw = new Uint8Array(bw_ * H), red = new Uint8Array(bw_ * H).fill(0xFF);
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    const c = colorAt(y * W + x), idx = y * bw_ + (x >> 3), bit = 7 - (x % 8);
+  // Output layout: same as the canvas, or turned 90°/270° for portrait-memory tags
+  const rot = isTag() ? TAG_FITS[$('tagFit').value][2] : 0;
+  const OW = rot ? H : W, OH = rot ? W : H;
+  const src = rot === 90 ? (ox, oy) => (H - 1 - ox) * W + oy
+            : rot === 270 ? (ox, oy) => ox * W + (W - 1 - oy)
+            : (ox, oy) => oy * W + ox;
+  const bw_ = Math.ceil(OW / 8), bw = new Uint8Array(bw_ * OH), red = new Uint8Array(bw_ * OH).fill(0xFF);
+  for (let y = 0; y < OH; y++) for (let x = 0; x < OW; x++) {
+    const c = colorAt(src(x, y)), idx = y * bw_ + (x >> 3), bit = 7 - (x % 8);
     if (c === 'white') bw[idx] |= 1 << bit;
     if (c === 'red') red[idx] &= ~(1 << bit);
   }
+  if (isTag() && $('tagRedInv').checked) for (let i = 0; i < red.length; i++) red[i] ^= 0xFF;
   return mode === 'bw' ? { bw } : { bw, red };
 }
 function uc8159(bw, red) {
@@ -2194,7 +2248,90 @@ try { $('dashOutShow').checked = localStorage.getItem('dashOutShow') !== '0'; } 
 $('dashOutShow').addEventListener('change', () => { try { localStorage.setItem('dashOutShow', $('dashOutShow').checked ? '1' : '0'); } catch (_) {} autoClockIn(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) autoClockIn(); });
 
-const APPS = { away: drawAway, dashboard: drawDashboard, note: drawNote, quote: drawQuote, todo: drawTodo, draw: drawDraw, image: drawImage, gallery: drawGallery };
+// ---------- Name tag ----------
+const TAG_IDS = ['tagName', 'tagTitle', 'tagOrg', 'tagTop', 'tagStyle', 'tagColour'];
+try {
+  const o = JSON.parse(localStorage.getItem('tagOpts') || '{}');
+  TAG_IDS.forEach(id => { if (o[id] != null) $(id).value = o[id]; });
+} catch (_) {}
+TAG_IDS.forEach(id => $(id).addEventListener('input', () => {
+  const o = {}; TAG_IDS.forEach(i => o[i] = $(i).value);
+  try { localStorage.setItem('tagOpts', JSON.stringify(o)); } catch (_) {}
+  render();
+}));
+// Largest single line, or two lines if that lets the text be much bigger (long names)
+function fitLines(text, maxW, maxH, weight, family) {
+  const one = fitText(text, maxW, maxH, weight, family);
+  const words = text.split(' ');
+  if (words.length < 2) return { size: one, lines: [text] };
+  let best = null;
+  for (let i = 1; i < words.length; i++) {
+    const a = words.slice(0, i).join(' '), b = words.slice(i).join(' ');
+    const s = Math.min(fitText(a, maxW, maxH / 2.15, weight, family), fitText(b, maxW, maxH / 2.15, weight, family));
+    if (!best || s > best.size) best = { size: s, lines: [a, b] };
+  }
+  return best.size > one * 1.15 ? best : { size: one, lines: [text] };
+}
+function drawTag() {
+  const w = W(), h = H(), pad = Math.max(4, Math.round(h * 0.06));
+  const accent = $('tagColour').value === 'red' && palette().includes('red') ? '#dc1e1e' : '#000';
+  const style = $('tagStyle').value, F = UI_FONT;
+  const name = $('tagName').value.trim() || 'Your Name';
+  const top = $('tagTop').value.trim(), rest = [$('tagTitle').value.trim(), $('tagOrg').value.trim()].filter(Boolean);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  let y0 = pad, y1 = h - pad;
+  if (style === 'banner' && top) {
+    const bh = Math.round(h * 0.24);
+    ctx.fillStyle = accent; ctx.fillRect(0, 0, w, bh);
+    ctx.fillStyle = '#fff'; fitText(top, w - pad * 2, bh * 0.72, 'bold', F); ctx.fillText(top, w / 2, bh / 2 + 1);
+    y0 = bh + pad;
+  } else if (top) {
+    const th = Math.round(h * 0.12);
+    ctx.fillStyle = accent; fitText(top.toUpperCase(), w - pad * 2, th, 'bold', F); ctx.fillText(top.toUpperCase(), w / 2, y0 + th / 2);
+    y0 += th + pad * 0.6;
+  }
+  // Share the remaining height: name gets most, each extra line a smaller part
+  const avail = y1 - y0 - (style === 'clean' && rest.length ? Math.max(2, Math.round(h * 0.02)) * 3 : 0), nameShare = rest.length ? (rest.length === 1 ? 0.62 : 0.52) : 1;
+  const nameH = avail * nameShare, lineH = rest.length ? (avail - nameH) / rest.length : 0;
+  const nb = style === 'bold';
+  const fit = fitLines(name, w - pad * (nb ? 4 : 2), nameH * (nb ? 0.8 : 0.9), 'bold', F);
+  ctx.font = `bold ${fit.size}px ${F}`;
+  if (nb) { ctx.fillStyle = accent; ctx.fillRect(pad, y0, w - pad * 2, nameH - pad * 0.4); ctx.fillStyle = '#fff'; }
+  else ctx.fillStyle = '#000';
+  const lh = fit.size * 1.08, ny = y0 + (nameH - pad * (nb ? 0.4 : 0)) / 2 - (fit.lines.length - 1) * lh / 2;
+  fit.lines.forEach((l, i) => ctx.fillText(l, w / 2, ny + i * lh + 1));
+  let y = y0 + nameH;
+  if (style === 'clean' && rest.length) {
+    ctx.fillStyle = accent; const rw = Math.min(w - pad * 4, w * 0.5);
+    const rh = Math.max(2, Math.round(h * 0.02));
+    ctx.fillRect((w - rw) / 2, y + rh, rw, rh); y += rh * 3;
+  }
+  ctx.fillStyle = '#000';
+  rest.forEach((t, i) => {
+    fitText(t, w - pad * 2, lineH * 0.7, i === 0 && rest.length > 1 ? 'bold' : 'normal', F);
+    ctx.fillText(t, w / 2, y + lineH / 2); y += lineH;
+  });
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+}
+// Orientation test for small screens: a frame, TOP at the top, a red box on the left, an arrow to the right
+let testPattern = false;
+function drawTagTest() {
+  const w = W(), h = H(), b = Math.max(2, Math.round(h * 0.03)), F = UI_FONT;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, w, b); ctx.fillRect(0, h - b, w, b); ctx.fillRect(0, 0, b, h); ctx.fillRect(w - b, 0, b, h);
+  ctx.fillStyle = palette().includes('red') ? '#dc1e1e' : '#000'; ctx.fillRect(b * 3, h * 0.3, w * 0.22, h * 0.4);
+  ctx.fillStyle = '#000'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  fitText('TOP', w * 0.4, h * 0.22, 'bold', F); ctx.fillText('TOP', w / 2, h * 0.17);
+  fitText('LEFT', w * 0.2, h * 0.12, 'bold', F); ctx.fillText('LEFT', b * 3 + w * 0.11, h * 0.82);
+  fitText('→ RIGHT', w * 0.45, h * 0.2, 'bold', F); ctx.fillText('→ RIGHT', w * 0.64, h * 0.5);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  quantize(false);
+}
+$('tagFit').onchange = () => { try { localStorage.setItem('tagFit', $('tagFit').value); } catch (_) {} applyDriver(); };
+$('tagRedInv').onchange = () => { try { localStorage.setItem('tagRedInv', $('tagRedInv').checked ? '1' : '0'); } catch (_) {} };
+try { $('tagFit').value = localStorage.getItem('tagFit') || 'r90'; $('tagRedInv').checked = localStorage.getItem('tagRedInv') === '1'; } catch (_) {}
+$('tagTestBtn').onclick = async () => { testPattern = true; try { await send(); } finally { testPattern = false; render(); } };
+
+const APPS = { tag: drawTag, away: drawAway, dashboard: drawDashboard, note: drawNote, quote: drawQuote, todo: drawTodo, draw: drawDraw, image: drawImage, gallery: drawGallery };
 function render() {
   // Grey cut-off: white-on-black layouts lean towards white so thin white strokes survive
   // Text apps: ~50% edges keep Verdana's shapes clean (same cut-off as the original site).
@@ -2203,13 +2340,15 @@ function render() {
   bwThreshold = photo ? 128 : (app === 'quote' || app === 'dashboard') ? 215 : 140;
   crispColour = !photo;
   updateOuts();
-  blank(); APPS[app](); drawBattery();
+  blank(); if (testPattern) { drawTagTest(); return; } APPS[app](); drawBattery();
   if (!photo) quantize(false);
 }
 
 // ---------- Wiring ----------
 function applyDriver() {
-  const [label, w, h] = DRIVERS[$('driverSel').value];
+  let [label, w, h] = DRIVERS[$('driverSel').value];
+  $('tagSetup').hidden = !isTag();
+  if (isTag()) [w, h] = TAG_FITS[$('tagFit').value];
   canvas.width = w; canvas.height = h;
   $('sizeHint').textContent = `${label} · ${w}×${h}`;
   try { localStorage.setItem('driver', $('driverSel').value); } catch (_) {}
@@ -2242,7 +2381,7 @@ $('clearBtn').onclick = clearScreen;
 $('battBtn').onclick = checkBattery;
 $('cityBtn').onclick = loadWeather;
 // Browsers keep a copy of this page for ~10 minutes; check GitHub for a newer one and offer to update
-const APP_VERSION = '2026-11-25a';
+const APP_VERSION = '2026-11-29a';
 async function checkForUpdate() {
   try {
     const t = await (await fetch(location.pathname + '?check=' + Date.now(), { cache: 'no-store' })).text();
