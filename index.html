@@ -197,6 +197,7 @@
         <div class="menu-label">Screen type (detected when you connect)</div>
         <select id="driverSel" title="Screen driver (auto-detected on connect)"></select>
         <div id="tagSetup" hidden>
+          <div id="tagFitBox">
           <div class="menu-label" style="margin-top:8px">Small screen layout</div>
           <select id="tagFit">
             <option value="r90">250×122 · turned (try first)</option>
@@ -205,9 +206,10 @@
             <option value="s90">212×104 · turned</option>
             <option value="s0">212×104 · not turned</option>
           </select>
+          </div>
           <label class="check" style="margin:4px 0 0"><input type="checkbox" id="tagRedInv"> Swap red and white</label>
           <button id="tagTestBtn" class="ghost" disabled style="margin-top:6px">🧪 Send test pattern</button>
-          <div class="hint">The test shows a frame, TOP at the top and a red box on the left. If it looks wrong, pick the next layout and test again.</div>
+          <div class="hint">The test shows a frame, TOP at the top and a red box on the left. If it looks wrong, pick the next layout (or swap red and white) and test again.</div>
         </div>
       </div>
     </details>
@@ -549,12 +551,16 @@ const DRIVERS = {
   '08':['7.5" low-res B/W UC8159',640,384,'bw'], '09':['7.5" low-res B/W/R UC8159',640,384,'bwr'],
   '0a':['7.5" HD B/W SSD1677',880,528,'bw'], '0b':['7.5" HD B/W/R SSD1677',880,528,'bwr'],
   '3a':['2.13" B/W/R tag (ZKC21V)',250,122,'bwr'],
+  '16':['4.2" B/W/R (newer firmware)',400,300,'bwr'],
 };
 // Small 2.13" tags: the panel's memory is usually portrait (122 wide), so the picture is turned before sending.
 // The exact layout isn't documented for this firmware, so it's chosen in the Screen menu with a test pattern.
 const TAG_DRIVERS = ['3a'];
 const TAG_FITS = { r90:[250,122,90], r270:[250,122,270], r0:[250,122,0], s90:[212,104,90], s0:[212,104,0] };
 const isTag = () => TAG_DRIVERS.includes($('driverSel').value);
+// Screens on the newer firmware (version 0x76): their own CLEAR loops, and red polarity can be checked with the test pattern
+const NEWFW_DRIVERS = ['3a', '16'];
+const isNewFw = () => NEWFW_DRIVERS.includes($('driverSel').value);
 const UC8159 = ['08','09','0e','0f'];
 
 let device, chr, mtu = 20, rle = false, notifyIdx = 0;
@@ -771,7 +777,7 @@ function encode() {
     if (c === 'white') bw[idx] |= 1 << bit;
     if (c === 'red') red[idx] &= ~(1 << bit);
   }
-  if (isTag() && $('tagRedInv').checked) for (let i = 0; i < red.length; i++) red[i] ^= 0xFF;
+  if (isNewFw() && $('tagRedInv').checked) for (let i = 0; i < red.length; i++) red[i] ^= 0xFF;
   return mode === 'bw' ? { bw } : { bw, red };
 }
 function uc8159(bw, red) {
@@ -831,7 +837,7 @@ async function builtinClock() {
 let sending = false;
 async function clearScreen() {
   if (!chr || !confirm('Clear the screen?')) return;
-  if (isTag()) { await sendOverride(() => {}); log('Cleared by sending a white page'); return; }   // the tag's CLEAR command loops
+  if (isNewFw()) { await sendOverride(() => {}); log('Cleared by sending a white page'); return; }   // the newer firmware's CLEAR command loops
   await write(Cmd.CLEAR); log('Clear sent');
 }
 
@@ -1904,7 +1910,7 @@ function battPercent(v) {
 // How old the typed-in reading is: the firmware can't report voltage over Bluetooth, so readings go stale
 const BATT_REMIND_DAYS = 14, BATT_HIDE_DAYS = 30;
 // Each screen keeps its own reading: the tag (reports it itself) and the bigger screens (typed in)
-const battKey = k => isTag() ? k + '_tag' : k;
+const battKey = k => k + ({ '3a': '_tag', '16': '_16' }[$('driverSel').value] || '');   // each kind of screen keeps its own reading
 function loadBatt() { try { $('battV').value = localStorage.getItem(battKey('battV')) || ''; } catch (_) {} battAgeNote(); }
 function battAgeDays() {
   let d = null; try { d = localStorage.getItem(battKey('battDate')); } catch (_) {}
@@ -2505,8 +2511,8 @@ function drawTagTest() {
   quantize(false);
 }
 $('tagFit').onchange = () => { try { localStorage.setItem('tagFit', $('tagFit').value); } catch (_) {} applyDriver(); };
-$('tagRedInv').onchange = () => { try { localStorage.setItem('tagRedInv', $('tagRedInv').checked ? '1' : '0'); } catch (_) {} };
-try { $('tagFit').value = localStorage.getItem('tagFit') || 'r90'; $('tagRedInv').checked = localStorage.getItem('tagRedInv') === '1'; } catch (_) {}
+$('tagRedInv').onchange = () => { try { localStorage.setItem('redInv_' + $('driverSel').value, $('tagRedInv').checked ? '1' : '0'); } catch (_) {} };
+try { $('tagFit').value = localStorage.getItem('tagFit') || 'r90'; } catch (_) {}
 async function sendOverride(fn) { overrideDraw = fn; try { await send(); } finally { overrideDraw = null; render(); } }
 $('tagTestBtn').onclick = () => { $('screenMenu').open = false; sendOverride(drawTagTest); };
 
@@ -2612,7 +2618,8 @@ function syncScreenUI() {
 }
 function applyDriver() {
   let [label, w, h] = DRIVERS[$('driverSel').value];
-  $('tagSetup').hidden = !isTag();
+  $('tagSetup').hidden = !isNewFw(); $('tagFitBox').hidden = !isTag();
+  try { const k = 'redInv_' + $('driverSel').value; $('tagRedInv').checked = (localStorage.getItem(k) ?? localStorage.getItem($('driverSel').value === '3a' ? 'tagRedInv' : '-')) === '1'; } catch (_) {}
   syncScreenUI(); loadBatt(); refreshTagLogo();
   if (isTag()) [w, h] = TAG_FITS[$('tagFit').value];
   canvas.width = w; canvas.height = h;
@@ -2647,7 +2654,7 @@ $('clearBtn').onclick = clearScreen;
 $('battBtn').onclick = checkBattery;
 $('cityBtn').onclick = loadWeather;
 // Browsers keep a copy of this page for ~10 minutes; check GitHub for a newer one and offer to update
-const APP_VERSION = '2026-11-29e';
+const APP_VERSION = '2026-11-30a';
 async function checkForUpdate() {
   try {
     const t = await (await fetch(location.pathname + '?check=' + Date.now(), { cache: 'no-store' })).text();

@@ -20,6 +20,8 @@ Every app can show a small battery icon (enter the voltage from **Check battery*
 
 **2.13" tag (ZKC21V, driver 0x3a)**: its pixel layout isn't documented, so the Screen menu has a *Small screen layout* choice and a *Send test pattern* button to find the right one (250×122 turned works). On the tag, Dashboard, Quote, To-do, Gallery and the built-in clock are greyed out, and Clear sends a white page because the tag's own clear command loops. Its battery reading is kept separately from the bigger screen's.
 
+**4.2" frame on newer firmware (driver 0x16, version 0x76)**: treated as 400×300 black/white/red. Like the tag, its Clear sends a white page, *Screen → Swap red and white* and *Send test pattern* are available, and it keeps its own battery reading.
+
 **Built-in clock** switches the screen to the firmware's own clock, which runs on the screen's battery with no laptop. It fully redraws every minute, so it uses more battery; the firmware's author advises against leaving it on long-term.
 
 ## Air quality
